@@ -101,3 +101,27 @@ This setup is intended for a local assessment environment.
 
 Promtail is included to meet the assessment requirements.
 Grafana Alloy is recommended for future implementations.
+
+## Actual Validation Results
+
+All three monitoring containers started successfully.
+
+Loki datasource connected successfully in Grafana.
+
+Docker application logs returned HTTP 200 and HTTP 404.
+
+Nomad allocation:
+1cbbf166-7805-e6e8-23c2-270d6698e8ea
+
+Nomad missing-page request:
+24/Dec/2026:11:31:12 +0000
+GET /missing-page HTTP/1.1
+Status: 404
+
+Verified labels:
+- job: docker
+- service: nginx-app
+- container: nginx allocation container
+- nomad_alloc_id: present
+
+Non-200 filtering was successfully verified through Loki API.
