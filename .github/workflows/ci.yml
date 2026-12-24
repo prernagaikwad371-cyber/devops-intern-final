@@ -1,0 +1,142 @@
+
+name: DevOps CI Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Check shell scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Check Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/Dockerfile
+
+  build:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --build-arg BUILD_SHA=${{ github.sha }} \
+            -t nginx-app:${{ github.sha }} app/
+
+      - name: Display image size
+        run: docker images
+
+      - name: Check image size
+        run: |
+          SIZE=$(docker image inspect nginx-app:${{ github.sha }} --format='{{.Size}}')
+          echo "Image size: $SIZE bytes"
+          test "$SIZE" -lt 60000000
+
+      - name: Save Docker image
+        run: docker save nginx-app:${{ github.sha }} -o nginx-image.tar
+
+      - name: Upload Docker image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-image
+          path: nginx-image.tar
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v4
+        with:
+          name: nginx-image
+
+      - name: Load Docker image
+        run: docker load -i nginx-image.tar
+
+      - name: Display system information
+        run: bash scripts/sysinfo.sh
+
+      - name: Start container
+        run: |
+          docker run -d --name nginx-app \
+            -p 8080:8080 nginx-app:${{ github.sha }}
+
+      - name: Wait for application
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs nginx-app
+          exit 1
+
+      - name: Test application
+        run: |
+          bash scripts/healthcheck.sh http://localhost:8080
+          bash scripts/healthcheck.sh http://localhost:8080/healthz
+          curl -fsS http://localhost:8080
+          curl -fsS http://localhost:8080/healthz
+
+      - name: Display container logs
+        if: always()
+        run: docker logs nginx-app || true
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f nginx-app || true
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download tested image
+        uses: actions/download-artifact@v4
+        with:
+          name: nginx-image
+
+      - name: Load Docker image
+        run: docker load -i nginx-image.tar
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and publish image
+        run: |
+          IMAGE=ghcr.io/prernagaikwad371-cyber/devops-intern-final
+
+          docker tag nginx-app:${{ github.sha }} "$IMAGE:${{ github.sha }}"
+          docker tag nginx-app:${{ github.sha }} "$IMAGE:latest"
+
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
